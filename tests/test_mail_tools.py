@@ -1,0 +1,102 @@
+import pytest
+
+from execution_hub.config import GmailAccountConfig
+from execution_hub.errors import ToolError
+from execution_hub.server import AppContext
+from execution_hub.tools.mail_tools import mail_get_thread_impl, mail_list_accounts_impl, mail_search_impl
+
+
+class FakeGmailClient:
+    def __init__(self, account_id, address, profile=None, threads=None, search_results=None, fail=None):
+        from execution_hub.health import ClientHealth
+
+        self.account_id = account_id
+        self.address = address
+        self.health = ClientHealth()
+        self._profile = profile or {"email_address": address, "messages_total": 1}
+        self._threads = threads or {}
+        self._search_results = search_results or []
+        self._fail = fail
+
+    async def get_profile(self):
+        if self._fail:
+            raise ToolError(self._fail)
+        self.health.record_success()
+        return self._profile
+
+    async def search(self, query, after, before, limit):
+        if self._fail:
+            raise ToolError(self._fail)
+        return self._search_results
+
+    async def get_thread(self, thread_id, include_bodies=True):
+        if self._fail:
+            raise ToolError(self._fail)
+        return self._threads[thread_id]
+
+
+def make_ctx(clients: dict):
+    from execution_hub.cache import TTLCache
+    from execution_hub.config import AppConfig, CacheConfig, GithubConfig, IdentityConfig, ServerConfig, SlackConfig, GmailConfig
+
+    config = AppConfig(
+        slack=SlackConfig(workspaces=[]),
+        gmail=GmailConfig(
+            accounts=[
+                GmailAccountConfig(id=aid, address=c.address, credentials_env=f"E_{aid}", default=(aid == "execution"))
+                for aid, c in clients.items()
+            ]
+        ),
+        github=GithubConfig(orgs=[]),
+        identity=IdentityConfig(),
+        cache=CacheConfig(directory="/tmp"),
+        server=ServerConfig(),
+    )
+    return AppContext(config=config, cache=TTLCache(directory="/tmp"), gmail_clients=clients)
+
+
+@pytest.mark.asyncio
+async def test_mail_list_accounts_all():
+    ctx = make_ctx(
+        {
+            "execution": FakeGmailClient("execution", "h.timur@executionai.net"),
+            "tmu": FakeGmailClient("tmu", "h.timur@trustmeup.com"),
+        }
+    )
+    result = await mail_list_accounts_impl(ctx, response_format="json")
+
+    assert "executionai.net" in result
+    assert "trustmeup.com" in result
+
+
+@pytest.mark.asyncio
+async def test_mail_list_accounts_one_failing_does_not_block_others():
+    ctx = make_ctx(
+        {
+            "execution": FakeGmailClient("execution", "h.timur@executionai.net"),
+            "tmu": FakeGmailClient("tmu", "h.timur@trustmeup.com", fail="Error: h.timur@trustmeup.com token is invalid or expired."),
+        }
+    )
+    result = await mail_list_accounts_impl(ctx, response_format="json")
+
+    assert "executionai.net" in result
+    assert "invalid or expired" in result
+
+
+@pytest.mark.asyncio
+async def test_mail_search_defaults_to_default_account():
+    ctx = make_ctx(
+        {"execution": FakeGmailClient("execution", "h.timur@executionai.net", search_results=[{"thread_id": "t1", "subject": "s"}])}
+    )
+    result = await mail_search_impl(ctx, account=None, query="deploy", after=None, before=None, limit=20, unread_only=False, response_format="json")
+
+    assert "t1" in result
+
+
+@pytest.mark.asyncio
+async def test_mail_get_thread_unknown_account_is_actionable():
+    ctx = make_ctx({"execution": FakeGmailClient("execution", "h.timur@executionai.net")})
+    result = await mail_get_thread_impl(ctx, account="ghost", thread_id="t1", include_bodies=True, response_format="json")
+
+    assert result.startswith("Error:")
+    assert "ghost" in result

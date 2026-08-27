@@ -8,6 +8,7 @@ from mcp.server.fastmcp import FastMCP
 from execution_hub.cache import TTLCache
 from execution_hub.config import AppConfig, load_config
 from execution_hub.tools.hub_tools import register_hub_tools
+from execution_hub.tools.mail_tools import build_gmail_clients, register_mail_tools
 from execution_hub.tools.slack_tools import build_slack_clients, register_slack_tools
 
 CONFIG: AppConfig = load_config()
@@ -28,8 +29,9 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
     http = httpx.AsyncClient(timeout=30.0)
     ctx = AppContext(config=CONFIG, cache=cache)
     ctx.slack_clients = build_slack_clients(CONFIG, http)
-    # Later plans (Gmail/GitHub) each add one line here reusing the same `http`, e.g.:
-    #   ctx.gmail_clients = build_gmail_clients(CONFIG, http)
+    ctx.gmail_clients = build_gmail_clients(CONFIG, http)
+    # Later plans (GitHub) add one line here reusing the same `http`, e.g.:
+    #   ctx.github_clients = build_github_clients(CONFIG, http)
     try:
         yield ctx
     finally:
@@ -39,6 +41,7 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
 mcp = FastMCP("execution-hub", lifespan=app_lifespan)
 register_hub_tools(mcp)
 register_slack_tools(mcp)
+register_mail_tools(mcp)
 
 
 def main() -> None:
