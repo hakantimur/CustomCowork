@@ -1,0 +1,134 @@
+import asyncio
+
+import httpx
+
+from execution_hub.errors import (
+    ToolError,
+    auth_error,
+    not_found_error,
+    rate_limited_error,
+    scope_error,
+    timeout_error,
+)
+from execution_hub.health import ClientHealth
+
+SLACK_API_BASE = "https://slack.com/api"
+
+_AUTH_ERRORS = {"invalid_auth", "token_revoked", "account_inactive", "token_expired"}
+
+
+class SlackClient:
+    def __init__(
+        self,
+        workspace_id: str,
+        label: str,
+        token: str,
+        http: httpx.AsyncClient,
+        bot_channel_names: set[str],
+    ):
+        self.workspace_id = workspace_id
+        self.label = label
+        self.token = token
+        self.http = http
+        self.bot_channel_names = bot_channel_names
+        self.health = ClientHealth()
+        self._semaphore = asyncio.Semaphore(4)
+        self._user_cache: dict[str, dict] = {}
+        self._channel_cache: list[dict] | None = None
+        self._bot_channel_ids: set[str] = set()
+
+    async def _call(self, method: str, params: dict) -> dict:
+        async with self._semaphore:
+            attempt = 0
+            while True:
+                attempt += 1
+                try:
+                    response = await self.http.post(
+                        f"{SLACK_API_BASE}/{method}",
+                        data=params,
+                        headers={"Authorization": f"Bearer {self.token}"},
+                    )
+                except httpx.TimeoutException as exc:
+                    self.health.record_error(str(exc))
+                    raise ToolError(timeout_error("Slack")) from exc
+
+                if response.status_code == 429:
+                    if attempt >= 3:
+                        message = rate_limited_error("Slack")
+                        self.health.record_error(message)
+                        raise ToolError(message)
+                    retry_after = float(response.headers.get("Retry-After", 2**attempt))
+                    await asyncio.sleep(retry_after)
+                    continue
+
+                body = response.json()
+                if not body.get("ok", False):
+                    message = self._error_message(body.get("error", "unknown_error"), body)
+                    self.health.record_error(message)
+                    raise ToolError(message)
+
+                self.health.record_success()
+                return body
+
+    def _error_message(self, error: str, body: dict) -> str:
+        if error in _AUTH_ERRORS:
+            return auth_error(self.label)
+        if error == "missing_scope":
+            return scope_error(self.label, body.get("needed", "unknown"))
+        if error in ("channel_not_found", "thread_not_found"):
+            return not_found_error(body.get("error", error), self.label)
+        return f"Error: Slack call failed for {self.label}: {error}"
+
+    async def auth_test(self) -> dict:
+        body = await self._call("auth.test", {})
+        return {"user": body["user"], "user_id": body["user_id"], "team": body["team"]}
+
+    async def list_channels(self, only_member: bool = True, include_archived: bool = False) -> list[dict]:
+        types = "public_channel,private_channel,im,mpim" if only_member else "public_channel,private_channel"
+        body = await self._call(
+            "conversations.list",
+            {"types": types, "exclude_archived": str(not include_archived).lower(), "limit": 200},
+        )
+        channels = []
+        for raw in body.get("channels", []):
+            channels.append(
+                {
+                    "id": raw["id"],
+                    "name": raw.get("name", raw["id"]),
+                    "purpose": raw.get("purpose", {}).get("value", ""),
+                    "num_members": raw.get("num_members", 0),
+                    "is_archived": raw.get("is_archived", False),
+                    "is_bot_channel": raw.get("name") in self.bot_channel_names,
+                }
+            )
+        self._channel_cache = channels
+        self._bot_channel_ids = {c["id"] for c in channels if c["is_bot_channel"]}
+        return channels
+
+    async def resolve_channel(self, channel: str) -> str:
+        if not channel.startswith("#"):
+            return channel
+        name = channel[1:]
+        channels = self._channel_cache or await self.list_channels(include_archived=True)
+        for c in channels:
+            if c["name"] == name:
+                return c["id"]
+        raise ToolError(not_found_error(f"channel {channel}", self.label))
+
+    async def get_user(self, user_id: str) -> dict:
+        if user_id in self._user_cache:
+            return self._user_cache[user_id]
+        body = await self._call("users.info", {"user": user_id})
+        user = body["user"]
+        email = user.get("profile", {}).get("email", "")
+        domain = email.split("@")[-1] if "@" in email else ""
+        result = {"id": user["id"], "name": user.get("name", user_id), "email_domain": domain}
+        self._user_cache[user_id] = result
+        return result
+
+    def is_bot_message(self, message: dict, channel_id: str) -> bool:
+        if message.get("bot_id"):
+            return True
+        if message.get("subtype") in ("bot_message", "channel_join", "channel_leave"):
+            return True
+        return False
