@@ -1,3 +1,5 @@
+import time
+
 import httpx
 import pytest
 
@@ -229,6 +231,34 @@ async def test_read_channel_converts_iso_date_since_to_slack_ts():
 
     assert seen["oldest"] != "2026-08-01"
     assert float(seen["oldest"]) > 0
+
+
+def test_to_slack_ts_relative_days():
+    client = make_client(lambda r: httpx.Response(200, json={}))
+    result = client._to_slack_ts("7d")
+
+    assert abs(float(result) - (time.time() - 7 * 86400)) < 5
+
+
+def test_to_slack_ts_relative_hours():
+    client = make_client(lambda r: httpx.Response(200, json={}))
+    result = client._to_slack_ts("24h")
+
+    assert abs(float(result) - (time.time() - 24 * 3600)) < 5
+
+
+def test_to_slack_ts_absolute_iso_date_still_works():
+    client = make_client(lambda r: httpx.Response(200, json={}))
+    result = client._to_slack_ts("2026-08-01")
+
+    assert float(result) > 0
+
+
+def test_to_slack_ts_invalid_string_raises_tool_error():
+    client = make_client(lambda r: httpx.Response(200, json={}))
+
+    with pytest.raises(ToolError, match="invalid date/duration"):
+        client._to_slack_ts("not-a-date")
 
 
 @pytest.mark.asyncio

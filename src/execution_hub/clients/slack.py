@@ -1,5 +1,6 @@
 import asyncio
-from datetime import datetime, timezone
+import re
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -17,6 +18,8 @@ from execution_hub.health import ClientHealth
 SLACK_API_BASE = "https://slack.com/api"
 
 _AUTH_ERRORS = {"invalid_auth", "token_revoked", "account_inactive", "token_expired"}
+
+_RELATIVE_DURATION_RE = re.compile(r"^(\d+)([dh])$")
 
 
 class SlackClient:
@@ -147,7 +150,19 @@ class SlackClient:
     def _to_slack_ts(self, value: str | None) -> str | None:
         if value is None:
             return None
-        dt = datetime.fromisoformat(value)
+        match = _RELATIVE_DURATION_RE.match(value)
+        if match:
+            amount = int(match.group(1))
+            unit = match.group(2)
+            delta = timedelta(days=amount) if unit == "d" else timedelta(hours=amount)
+            return str((datetime.now(timezone.utc) - delta).timestamp())
+        try:
+            dt = datetime.fromisoformat(value)
+        except ValueError as exc:
+            raise ToolError(
+                f"Error: invalid date/duration '{value}' for Slack — use an ISO date "
+                "(e.g. '2026-08-01') or a relative duration (e.g. '7d', '24h')."
+            ) from exc
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return str(dt.timestamp())
