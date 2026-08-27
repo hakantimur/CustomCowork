@@ -42,7 +42,12 @@ def _get_client(ctx, account_id: str) -> GmailClient:
 
 
 def _resolve_account(ctx, account: str | None) -> str:
-    if account and account != "all":
+    if account == "all":
+        raise ToolError(
+            "Error: account 'all' is not supported for this tool — a thread is "
+            "account-scoped; pass a single account id."
+        )
+    if account:
         return account
     default = resolve_default(ctx.config.gmail.accounts)
     return default.id

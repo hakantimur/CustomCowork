@@ -102,6 +102,24 @@ async def test_mail_get_thread_unknown_account_is_actionable():
     assert "ghost" in result
 
 
+@pytest.mark.asyncio
+async def test_mail_get_thread_rejects_account_all():
+    """A thread id is account-scoped: 'all' must error, not silently read the
+    default mailbox and pass it off as full coverage."""
+    threads = {"t1": {"thread_id": "t1", "messages": [{"from": "other@x.com", "to": "me@x.com", "subject": "secret", "date": "Mon, 10 Aug 2026 10:00:00 +0000"}]}}
+    ctx = make_ctx(
+        {
+            "execution": FakeGmailClient("execution", "h.timur@executionai.net", threads=threads),
+            "tmu": FakeGmailClient("tmu", "h.timur@trustmeup.com", threads=threads),
+        }
+    )
+    result = await mail_get_thread_impl(ctx, account="all", thread_id="t1", include_bodies=True, response_format="json")
+
+    assert result.startswith("Error:")
+    assert "all" in result
+    assert "secret" not in result  # no data silently returned from the default account
+
+
 from execution_hub.tools.mail_tools import extract_email, find_unanswered_threads, parse_date_ts
 
 
