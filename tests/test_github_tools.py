@@ -114,3 +114,55 @@ async def test_github_open_prs_flags_stale():
     result = await github_open_prs_impl(ctx, org="executionai", stale_days=2, response_format="json")
 
     assert '"is_stale": true' in result
+
+
+from execution_hub.tools.github_tools import build_activity_summary
+
+
+def test_build_activity_summary():
+    summary = build_activity_summary(
+        "repo1",
+        commits=[{"sha": "a"}, {"sha": "b"}],
+        merged_prs=[{"number": 1}],
+        opened_issues=[{"number": 5}, {"number": 6}],
+        failed_runs=[{"workflow_name": "CI"}],
+    )
+    assert summary == {"repo": "repo1", "commit_count": 2, "merged_pr_count": 1, "opened_issue_count": 2, "failed_ci_count": 1}
+
+
+def test_build_activity_summary_all_zero():
+    summary = build_activity_summary("quiet-repo", [], [], [], [])
+    assert summary == {"repo": "quiet-repo", "commit_count": 0, "merged_pr_count": 0, "opened_issue_count": 0, "failed_ci_count": 0}
+
+
+@pytest.mark.asyncio
+async def test_github_activity_impl_groups_by_repo():
+    from execution_hub.tools.github_tools import github_activity_impl
+
+    class FakeActivityClient(FakeGithubClient):
+        async def list_pulls(self, full_name, state="open"):
+            if state == "closed":
+                return [{"number": 1, "title": "t", "author": "a", "created_at": "2026-08-01T00:00:00Z", "merged_at": "2026-08-02T00:00:00Z", "draft": False, "requested_reviewers_count": 0, "html_url": "https://x"}]
+            return []
+
+        async def list_issues(self, full_name, since):
+            return [{"number": 5, "title": "bug", "created_at": "2026-08-01T00:00:00Z"}]
+
+        async def list_workflow_runs(self, full_name, since):
+            return [{"workflow_name": "CI", "branch": "main", "conclusion": "failure", "ts": "2026-08-27T00:00:00Z", "html_url": "https://x"}]
+
+    client = FakeActivityClient(
+        "executionai",
+        "ExecutionAI-net",
+        repos=[{"name": "repo1", "full_name": "ExecutionAI-net/repo1", "default_branch": "main", "private": True}],
+        commits=[{"sha": "a", "author_login": "htimur", "author_name": "Hakan Timur", "ts": "2026-08-27T10:00:00Z"}],
+    )
+    ctx = make_ctx({"executionai": client})
+
+    result = await github_activity_impl(ctx, org="executionai", since="7d", response_format="json")
+
+    assert '"repo": "repo1"' in result
+    assert '"commit_count": 1' in result
+    assert '"merged_pr_count": 1' in result
+    assert '"opened_issue_count": 1' in result
+    assert '"failed_ci_count": 1' in result

@@ -204,6 +204,7 @@ async def test_list_pulls(private_key_pem):
     assert pulls[0]["author"] == "htimur"
     assert pulls[0]["requested_reviewers_count"] == 1
     assert pulls[0]["draft"] is False
+    assert pulls[0]["merged_at"] is None
 
 
 @pytest.mark.asyncio

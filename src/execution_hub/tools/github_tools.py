@@ -146,6 +146,41 @@ async def github_ci_status_impl(
         return f"Error: unexpected failure fetching CI status — {exc}"
 
 
+def build_activity_summary(repo_name: str, commits: list[dict], merged_prs: list[dict], opened_issues: list[dict], failed_runs: list[dict]) -> dict:
+    return {
+        "repo": repo_name,
+        "commit_count": len(commits),
+        "merged_pr_count": len(merged_prs),
+        "opened_issue_count": len(opened_issues),
+        "failed_ci_count": len(failed_runs),
+    }
+
+
+async def github_activity_impl(
+    ctx, org: str | None, since: str | None, response_format: ResponseFormat = "markdown"
+) -> str:
+    async def call(client: GithubClient):
+        repos = await client.list_repos()
+        summaries = []
+        for repo in repos:
+            commits = await client.list_commits(repo["full_name"], since)
+            closed_prs = await client.list_pulls(repo["full_name"], state="closed")
+            merged_prs = [p for p in closed_prs if p.get("merged_at")]
+            opened_issues = await client.list_issues(repo["full_name"], since)
+            runs = await client.list_workflow_runs(repo["full_name"], since)
+            failed_runs = [r for r in runs if r["conclusion"] not in ("success", None)]
+            summaries.append(build_activity_summary(repo["name"], commits, merged_prs, opened_issues, failed_runs))
+        return summaries
+
+    try:
+        data = await _run_single_or_all(ctx, org, call)
+        return render(data, response_format)
+    except ToolError as exc:
+        return exc.message
+    except Exception as exc:  # noqa: BLE001
+        return f"Error: unexpected failure building activity summary — {exc}"
+
+
 def register_github_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     async def github_list_orgs(ctx: Context, response_format: ResponseFormat = "markdown") -> str:
@@ -172,3 +207,11 @@ def register_github_tools(mcp: FastMCP) -> None:
     ) -> str:
         """Workflow runs: repo, workflow name, branch, conclusion, ts, run URL. One org or 'all'."""
         return await github_ci_status_impl(ctx.request_context.lifespan_context, org, since, only_failures, response_format)
+
+    @mcp.tool()
+    async def github_activity(
+        ctx: Context, org: str | None = None, since: str | None = None, response_format: ResponseFormat = "markdown"
+    ) -> str:
+        """One combined summary per repo: commits, merged PRs, opened issues,
+        failed CI runs. One org or 'all' — for a briefing paragraph."""
+        return await github_activity_impl(ctx.request_context.lifespan_context, org, since, response_format)

@@ -196,6 +196,7 @@ class GithubClient:
                 "title": p["title"],
                 "author": p["user"]["login"],
                 "created_at": p["created_at"],
+                "merged_at": p.get("merged_at"),
                 "draft": p.get("draft", False),
                 "requested_reviewers_count": len(p.get("requested_reviewers", [])) + len(p.get("requested_teams", [])),
                 "html_url": p["html_url"],
