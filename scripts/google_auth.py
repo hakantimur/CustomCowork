@@ -77,9 +77,13 @@ def run_consent_flow(client_id: str, client_secret: str) -> str:
     webbrowser.open(url)
 
     server = http.server.HTTPServer(("localhost", REDIRECT_PORT), _CallbackHandler)
-    thread = threading.Thread(target=server.handle_request)
+    server.timeout = 120
+    thread = threading.Thread(target=server.handle_request, daemon=True)
     thread.start()
-    thread.join(timeout=120)
+    try:
+        thread.join(timeout=120)
+    finally:
+        server.server_close()
 
     if not _CallbackHandler.code:
         raise RuntimeError("Timed out waiting for the OAuth redirect — did the browser flow complete?")
