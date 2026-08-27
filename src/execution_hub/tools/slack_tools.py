@@ -148,6 +148,45 @@ async def slack_search_impl(
         return f"Error: unexpected failure searching Slack — {exc}"
 
 
+def find_unanswered(mentions: list[dict], user_id: str, now_ts: float) -> list[dict]:
+    unanswered = []
+    for mention in mentions:
+        mention_ts = float(mention["ts"])
+        replied = any(
+            reply["author"].get("id") == user_id and float(reply["ts"]) > mention_ts
+            for reply in mention.get("thread_replies", [])
+        )
+        if not replied:
+            unanswered.append({**mention, "waiting_days": (now_ts - mention_ts) / 86400})
+    return unanswered
+
+
+async def slack_unanswered_mentions_impl(
+    ctx, workspace: str | None, since: str | None, user: str | None, response_format: ResponseFormat = "markdown"
+) -> str:
+    import time
+
+    async def call(client: SlackClient):
+        target_user = user or (ctx.config.identity.slack_user_ids.get(client.workspace_id) or [None])[0]
+        if not target_user:
+            return []
+        matches = await client.search(f"<@{target_user}>", after=since, before=None, limit=50)
+        enriched = []
+        for match in matches:
+            thread_ts = match.get("thread_ts", match["ts"])
+            thread = await client.read_thread(match.get("channel_id", ""), thread_ts)
+            enriched.append({**match, "thread_replies": thread["replies"]})
+        return find_unanswered(enriched, target_user, now_ts=time.time())
+
+    try:
+        data = await _run_single_or_all(ctx, workspace, call)
+        return render(data, response_format)
+    except ToolError as exc:
+        return exc.message
+    except Exception as exc:  # noqa: BLE001
+        return f"Error: unexpected failure finding unanswered mentions — {exc}"
+
+
 def register_slack_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     async def slack_list_workspaces(ctx: Context, response_format: ResponseFormat = "markdown") -> str:
@@ -203,3 +242,15 @@ def register_slack_tools(mcp: FastMCP) -> None:
     ) -> str:
         """Search Slack (one workspace or 'all'): channel, author, ts, permalink per match."""
         return await slack_search_impl(ctx.request_context.lifespan_context, workspace, query, after, before, limit, response_format)
+
+    @mcp.tool()
+    async def slack_unanswered_mentions(
+        ctx: Context,
+        workspace: str | None = None,
+        since: str | None = None,
+        user: str | None = None,
+        response_format: ResponseFormat = "markdown",
+    ) -> str:
+        """Messages mentioning the user (or direct questions) with no reply from
+        them since, across one workspace or 'all'. Includes waiting-time in days."""
+        return await slack_unanswered_mentions_impl(ctx.request_context.lifespan_context, workspace, since, user, response_format)

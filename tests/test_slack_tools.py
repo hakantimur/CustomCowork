@@ -115,3 +115,58 @@ async def test_slack_read_channel_defaults_to_default_workspace():
     result = await slack_read_channel_impl(ctx, workspace=None, channel="C1", since=None, until=None, limit=50, include_bots=False, response_format="json")
 
     assert "hi" in result
+
+
+from execution_hub.tools.slack_tools import find_unanswered
+
+
+def test_find_unanswered_excludes_mentions_with_later_reply_from_user():
+    mentions = [
+        {
+            "ts": "1000.0",
+            "text": "can you check this <@U1>?",
+            "thread_replies": [{"author": {"id": "U1"}, "ts": "1100.0"}],
+        }
+    ]
+    result = find_unanswered(mentions, user_id="U1", now_ts=2000.0)
+    assert result == []
+
+
+def test_find_unanswered_includes_mentions_with_no_reply():
+    mentions = [{"ts": "1000.0", "text": "can you check this <@U1>?", "thread_replies": []}]
+    result = find_unanswered(mentions, user_id="U1", now_ts=1000.0 + 86400)
+    assert len(result) == 1
+    assert result[0]["waiting_days"] == pytest.approx(1.0, rel=1e-3)
+
+
+def test_find_unanswered_ignores_reply_before_the_mention():
+    mentions = [
+        {
+            "ts": "2000.0",
+            "text": "ping <@U1>",
+            "thread_replies": [{"author": {"id": "U1"}, "ts": "1000.0"}],  # earlier, doesn't count
+        }
+    ]
+    result = find_unanswered(mentions, user_id="U1", now_ts=3000.0)
+    assert len(result) == 1
+
+
+@pytest.mark.asyncio
+async def test_slack_unanswered_mentions_impl_end_to_end():
+    from execution_hub.tools.slack_tools import slack_unanswered_mentions_impl
+
+    class FakeSearchClient(FakeSlackClient):
+        async def search(self, query, after, before, limit):
+            assert "<@U1>" in query
+            return [{"channel": "dev-team", "author": "giacomo", "ts": "1000.0", "text": "question <@U1>?", "permalink": "https://x/p1", "thread_ts": "1000.0"}]
+
+        async def read_thread(self, channel_id, thread_ts):
+            return {"parent": {"ts": thread_ts, "author": {"id": "giacomo"}}, "replies": []}
+
+    ctx = make_ctx({"vivibook": FakeSearchClient("vivibook")})
+    ctx.config.identity.slack_user_ids = {"vivibook": ["U1"]}
+
+    result = await slack_unanswered_mentions_impl(ctx, workspace="vivibook", since="14d", user=None, response_format="json")
+
+    assert "giacomo" in result
+    assert "waiting_days" in result
