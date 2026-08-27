@@ -320,6 +320,14 @@ def test_to_github_since_accepts_date_only_iso(private_key_pem):
     assert result == "2026-08-01T00:00:00Z"
 
 
+def test_to_github_since_converts_non_utc_offset_to_utc(private_key_pem):
+    client = _dummy_client(private_key_pem)
+
+    result = client._to_github_since("2026-08-01T10:00:00+05:00")
+
+    assert result == "2026-08-01T05:00:00Z"
+
+
 def test_to_github_since_invalid_string_raises_tool_error(private_key_pem):
     client = _dummy_client(private_key_pem)
 

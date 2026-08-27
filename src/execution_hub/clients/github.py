@@ -151,6 +151,8 @@ class GithubClient:
                 ) from exc
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
+            else:
+                dt = dt.astimezone(timezone.utc)
         return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     async def _paginate(self, method: str, path: str, params: dict) -> tuple[list, bool]:
