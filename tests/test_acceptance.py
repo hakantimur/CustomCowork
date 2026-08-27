@@ -4,6 +4,8 @@ live credentials. Each test names the criterion number it covers. Criteria
 5, 9, 10 (and the *live-data* half of 2/3/6/7/8) are manual — see README.md
 "Acceptance checklist"."""
 
+import json
+
 import pytest
 
 from execution_hub.cache import TTLCache
@@ -19,7 +21,8 @@ from execution_hub.config import (
     SlackConfig,
     SlackWorkspaceConfig,
 )
-from execution_hub.errors import ToolError
+from execution_hub.errors import ToolError, auth_error
+from execution_hub.formatting import truncate
 from execution_hub.health import ClientHealth
 from execution_hub.server import AppContext, mcp
 from execution_hub.tools.github_tools import github_open_prs_impl
@@ -66,7 +69,13 @@ class FakeSlackClient:
         return self._channels
 
     async def read_channel(self, channel_id, since, until, limit, include_bots):
-        return self._messages
+        # Apply the REAL truncate() to the raw stored text, mirroring what
+        # SlackClient.read_channel does — so a broken/removed truncate()
+        # would make criterion-4 fail rather than passing by construction.
+        return [
+            {**m, "text": truncate(m["text"])} if "text" in m else m
+            for m in self._messages
+        ]
 
     async def resolve_channel(self, channel):
         return channel
@@ -178,7 +187,9 @@ async def test_criterion_4_long_message_is_truncated_not_full(tmp_path):
     client = FakeSlackClient(
         "execution_ai",
         [],
-        [{"author": {"id": "U1", "name": "hakan"}, "text": long_text[:1500] + f"…[truncated, {len(long_text)} chars total]", "ts": "1.0", "thread_reply_count": 0}],
+        # Raw, untruncated text — FakeSlackClient.read_channel runs this
+        # through the real truncate() before it reaches the tool layer.
+        [{"author": {"id": "U1", "name": "hakan"}, "text": long_text, "ts": "1.0", "thread_reply_count": 0}],
     )
     config = full_config(["execution_ai"], ["execution"], ["executionai"])
     ctx = AppContext(config=config, cache=TTLCache(directory=str(tmp_path)), slack_clients={"execution_ai": client})
@@ -237,9 +248,12 @@ async def test_criterion_8_one_broken_workspace_does_not_break_the_others(tmp_pa
 
     class BrokenClient(FakeSlackClient):
         async def list_channels(self, only_member=True, include_archived=False):
-            from execution_hub.errors import auth_error
-
-            raise ToolError(auth_error("vivibook"))
+            # Mirror what SlackClient._call does on a real auth failure:
+            # record the error on self.health, then raise — so hub_health
+            # actually has degraded health data to report.
+            message = auth_error("vivibook")
+            self.health.record_error(message)
+            raise ToolError(message)
 
     slack_clients = {"execution_ai": healthy, "vivibook": BrokenClient("vivibook", [], [])}
     config = full_config(list(slack_clients), ["execution"], ["executionai"])
@@ -254,4 +268,11 @@ async def test_criterion_8_one_broken_workspace_does_not_break_the_others(tmp_pa
     assert "invalid or expired" in result
 
     health_result = await hub_health_impl(ctx, response_format="json")
-    assert '"vivibook"' in health_result
+    health_data = json.loads(health_result)
+    slack_health = {entry["id"]: entry for entry in health_data["slack"]}
+    # This must be capable of failing if hub_health stopped reflecting
+    # degraded client health: vivibook's entry should carry the recorded
+    # auth error, unlike the healthy execution_ai entry.
+    assert slack_health["vivibook"]["last_error"] is not None
+    assert slack_health["execution_ai"]["last_error"] is None
+    assert slack_health["vivibook"]["last_error"] != slack_health["execution_ai"]["last_error"]
