@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import re
 import time
 
 import httpx
@@ -15,6 +17,36 @@ from execution_hub.health import ClientHealth
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 GMAIL_API_BASE = "https://www.googleapis.com/gmail/v1/users/me"
+
+_ON_WROTE_RE = re.compile(r"^On .{0,120} wrote:\s*$", re.MULTILINE)
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def strip_quoted_reply(text: str) -> str:
+    match = _ON_WROTE_RE.search(text)
+    if match:
+        text = text[: match.start()]
+    lines = [line for line in text.splitlines() if not line.lstrip().startswith(">")]
+    return "\n".join(lines).strip()
+
+
+def _decode_body(data: str) -> str:
+    padded = data + "=" * (-len(data) % 4)
+    return base64.urlsafe_b64decode(padded).decode("utf-8", errors="replace")
+
+
+def extract_text(payload: dict) -> str:
+    mime = payload.get("mimeType", "")
+    body = payload.get("body", {})
+    if mime == "text/plain" and body.get("data"):
+        return _decode_body(body["data"])
+    if mime == "text/html" and body.get("data"):
+        return _TAG_RE.sub("", _decode_body(body["data"]))
+    for part in payload.get("parts", []):
+        text = extract_text(part)
+        if text:
+            return text
+    return ""
 
 
 class GmailClient:
@@ -110,3 +142,54 @@ class GmailClient:
     async def get_profile(self) -> dict:
         body = await self._call("GET", "profile")
         return {"email_address": body["emailAddress"], "messages_total": body["messagesTotal"]}
+
+    async def search(self, query: str, after: str | None, before: str | None, limit: int = 20) -> list[dict]:
+        full_query = query
+        if after:
+            full_query += f" after:{after}"
+        if before:
+            full_query += f" before:{before}"
+        body = await self._call("GET", "messages", params={"q": full_query, "maxResults": limit})
+
+        seen_threads: set[str] = set()
+        results = []
+        for message in body.get("messages", []):
+            thread_id = message["threadId"]
+            if thread_id in seen_threads:
+                continue
+            seen_threads.add(thread_id)
+            detail = await self._call(
+                "GET",
+                f"messages/{message['id']}",
+                params={"format": "metadata", "metadataHeaders": ["Subject", "From", "To", "Date"]},
+            )
+            headers = {h["name"]: h["value"] for h in detail.get("payload", {}).get("headers", [])}
+            results.append(
+                {
+                    "thread_id": thread_id,
+                    "subject": headers.get("Subject", ""),
+                    "from": headers.get("From", ""),
+                    "to": headers.get("To", ""),
+                    "date": headers.get("Date", ""),
+                    "snippet": detail.get("snippet", ""),
+                }
+            )
+        return results
+
+    async def get_thread(self, thread_id: str, include_bodies: bool = True) -> dict:
+        body = await self._call("GET", f"threads/{thread_id}", params={"format": "full"})
+        messages = []
+        for raw in body.get("messages", []):
+            payload = raw.get("payload", {})
+            headers = {h["name"]: h["value"] for h in payload.get("headers", [])}
+            entry = {
+                "id": raw["id"],
+                "from": headers.get("From", ""),
+                "to": headers.get("To", ""),
+                "subject": headers.get("Subject", ""),
+                "date": headers.get("Date", ""),
+            }
+            if include_bodies:
+                entry["body"] = strip_quoted_reply(extract_text(payload))
+            messages.append(entry)
+        return {"thread_id": thread_id, "messages": messages}
