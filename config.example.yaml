@@ -1,0 +1,77 @@
+slack:
+  workspaces:
+    - id: execution_ai
+      label: "Execution AI"
+      domain: executionaiworkspace.slack.com
+      token_env: SLACK_TOKEN_EXECUTION_AI
+      default: true                 # used when a tool omits `workspace`
+    - id: vivibook
+      label: "Vivibook"
+      domain: vivibook.slack.com
+      token_env: SLACK_TOKEN_VIVIBOOK
+    - id: svolgo
+      label: "Svolgo AI"
+      domain: svolgoai.slack.com
+      token_env: SLACK_TOKEN_SVOLGO
+    - id: dreemli
+      label: "Dreemli"
+      domain: dreemli.slack.com
+      token_env: SLACK_TOKEN_DREEMLI
+    # TrustMeUp (trustmeup.slack.com) deliberately excluded — the delivery team are
+    # already full members of Execution_Ai. Add a block here if that turns out wrong.
+
+  # Channels that are bot-only. Tools should be able to skip these cheaply.
+  bot_channels:
+    execution_ai:
+      - dreemli-deploy-notifications
+      - danza-classica-notifications
+      - vivibook-deploy-notifications
+      - hubcr-deploy-notifications
+      - pensione-exit-deploy-notifications
+      - cla-deploy-notifications
+      - cla-sentry-notifications
+      - clamalta-deploy-notifications
+      - site-health-checks
+
+gmail:
+  accounts:
+    - id: execution
+      address: h.timur@executionai.net
+      credentials_env: GOOGLE_OAUTH_EXECUTION
+      default: true
+    - id: tmu
+      address: h.timur@trustmeup.com
+      credentials_env: GOOGLE_OAUTH_TMU
+
+github:
+  orgs:
+    - id: executionai
+      login: ExecutionAI-net
+      app_id_env: GITHUB_APP_ID_EXECUTIONAI
+      private_key_env: GITHUB_APP_KEY_EXECUTIONAI
+      installation_id_env: GITHUB_INSTALL_ID_EXECUTIONAI
+    - id: second_org
+      login: TODO_SECOND_ORG          # Hakan to fill in
+      app_id_env: GITHUB_APP_ID_SECOND
+      private_key_env: GITHUB_APP_KEY_SECOND
+      installation_id_env: GITHUB_INSTALL_ID_SECOND
+
+identity:
+  # Used by the "is this aimed at me / did I reply" workflow tools.
+  slack_user_ids:
+    execution_ai: [U0AJYURA3B5, U0AK8URQV5J]
+    vivibook: [TODO_HAKAN_VIVIBOOK_USER_ID]   # Hakan to fill in — slack_unanswered_mentions
+                                              # errors out in this workspace until it is set
+    # svolgo / dreemli: add the same way once the ids are known.
+  email_addresses:
+    - h.timur@executionai.net
+    - h.timur@trustmeup.com
+
+cache:
+  ttl_seconds: 300
+  directory: .cache
+
+server:
+  transport: stdio                    # stdio | http
+  host: 127.0.0.1
+  port: 8931
