@@ -1,6 +1,7 @@
 import asyncio
+import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import jwt
@@ -17,6 +18,7 @@ from execution_hub.health import ClientHealth
 
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+_RELATIVE_DURATION_RE = re.compile(r"^(\d+)([dh])$")
 
 
 class GithubClient:
@@ -130,3 +132,89 @@ class GithubClient:
             {"name": r["name"], "full_name": r["full_name"], "default_branch": r["default_branch"], "private": r["private"]}
             for r in repos
         ]
+
+    def _to_github_since(self, value: str | None) -> str | None:
+        if value is None:
+            return None
+        match = _RELATIVE_DURATION_RE.match(value)
+        if match:
+            amount, unit = int(match.group(1)), match.group(2)
+            delta = timedelta(days=amount) if unit == "d" else timedelta(hours=amount)
+            dt = datetime.now(timezone.utc) - delta
+        else:
+            try:
+                dt = datetime.fromisoformat(value)
+            except ValueError as exc:
+                raise ToolError(
+                    f"Error: invalid date/duration '{value}' for GitHub — use an ISO8601 "
+                    f"date (e.g. '2026-08-01') or a relative duration (e.g. '7d', '24h')."
+                ) from exc
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    async def _paginate(self, method: str, path: str, params: dict) -> tuple[list, bool]:
+        items: list = []
+        next_path = path
+        next_params: dict | None = params
+        for _ in range(5):
+            response = await self._call(method, next_path, next_params)
+            body = response.json()
+            page_items = body if isinstance(body, list) else [body]
+            items.extend(page_items)
+
+            link = response.headers.get("Link", "")
+            match = re.search(r'<https://api\.github\.com([^>]+)>;\s*rel="next"', link)
+            if not match:
+                return items, False
+            next_path = match.group(1)
+            next_params = None  # query params are already encoded in the Link URL
+        return items, True
+
+    async def list_commits(self, full_name: str, since: str | None) -> list[dict]:
+        params: dict = {"per_page": 100}
+        if since:
+            params["since"] = self._to_github_since(since)
+        commits, _ = await self._paginate("GET", f"/repos/{full_name}/commits", params)
+        return [
+            {
+                "sha": c["sha"],
+                "author_login": (c.get("author") or {}).get("login"),
+                "author_name": c["commit"]["author"]["name"],
+                "ts": c["commit"]["author"]["date"],
+            }
+            for c in commits
+        ]
+
+    async def list_pulls(self, full_name: str, state: str = "open") -> list[dict]:
+        pulls, _ = await self._paginate("GET", f"/repos/{full_name}/pulls", {"state": state, "per_page": 100})
+        return [
+            {
+                "number": p["number"],
+                "title": p["title"],
+                "author": p["user"]["login"],
+                "created_at": p["created_at"],
+                "draft": p.get("draft", False),
+                "requested_reviewers_count": len(p.get("requested_reviewers", [])) + len(p.get("requested_teams", [])),
+                "html_url": p["html_url"],
+            }
+            for p in pulls
+        ]
+
+    async def list_workflow_runs(self, full_name: str, since: str | None) -> list[dict]:
+        params: dict = {"per_page": 100}
+        if since:
+            params["created"] = f">={self._to_github_since(since)}"
+        response = await self._call("GET", f"/repos/{full_name}/actions/runs", params)
+        runs = response.json().get("workflow_runs", [])
+        return [
+            {"workflow_name": r["name"], "branch": r["head_branch"], "conclusion": r["conclusion"], "ts": r["created_at"], "html_url": r["html_url"]}
+            for r in runs
+        ]
+
+    async def list_issues(self, full_name: str, since: str | None) -> list[dict]:
+        params: dict = {"state": "all", "per_page": 100}
+        if since:
+            params["since"] = self._to_github_since(since)
+        issues, _ = await self._paginate("GET", f"/repos/{full_name}/issues", params)
+        return [{"number": i["number"], "title": i["title"], "created_at": i["created_at"]} for i in issues if "pull_request" not in i]
