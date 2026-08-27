@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 
 import httpx
 
@@ -143,6 +144,14 @@ class SlackClient:
         user = await self.get_user(user_id)
         return {"id": user["id"], "name": user["name"]}
 
+    def _to_slack_ts(self, value: str | None) -> str | None:
+        if value is None:
+            return None
+        dt = datetime.fromisoformat(value)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return str(dt.timestamp())
+
     def _render_message(self, message: dict, author: dict) -> dict:
         return {
             "author": author,
@@ -161,9 +170,9 @@ class SlackClient:
     ) -> list[dict]:
         params = {"channel": channel_id, "limit": limit}
         if since:
-            params["oldest"] = since
+            params["oldest"] = self._to_slack_ts(since)
         if until:
-            params["latest"] = until
+            params["latest"] = self._to_slack_ts(until)
         body = await self._call("conversations.history", params)
 
         results = []

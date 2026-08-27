@@ -214,6 +214,24 @@ async def test_read_channel_includes_bots_when_requested():
 
 
 @pytest.mark.asyncio
+async def test_read_channel_converts_iso_date_since_to_slack_ts():
+    seen = {}
+
+    def handler(request):
+        if request.url.path.endswith("conversations.history"):
+            params = httpx.QueryParams(request.content.decode())
+            seen["oldest"] = params.get("oldest")
+            return httpx.Response(200, json={"ok": True, "messages": []})
+        return httpx.Response(200, json={"ok": True})
+
+    client = make_client(handler)
+    await client.read_channel("C1", since="2026-08-01", until=None, limit=50, include_bots=False)
+
+    assert seen["oldest"] != "2026-08-01"
+    assert float(seen["oldest"]) > 0
+
+
+@pytest.mark.asyncio
 async def test_read_thread_returns_parent_and_replies():
     def handler(request):
         if request.url.path.endswith("conversations.replies"):
