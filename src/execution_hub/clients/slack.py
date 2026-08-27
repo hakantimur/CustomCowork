@@ -10,6 +10,7 @@ from execution_hub.errors import (
     scope_error,
     timeout_error,
 )
+from execution_hub.formatting import truncate
 from execution_hub.health import ClientHealth
 
 SLACK_API_BASE = "https://slack.com/api"
@@ -132,3 +133,76 @@ class SlackClient:
         if message.get("subtype") in ("bot_message", "channel_join", "channel_leave"):
             return True
         return False
+
+    async def _describe_author(self, message: dict) -> dict:
+        if message.get("bot_id"):
+            return {"id": message["bot_id"], "name": "bot"}
+        user_id = message.get("user")
+        if not user_id:
+            return {"id": "unknown", "name": "unknown"}
+        user = await self.get_user(user_id)
+        return {"id": user["id"], "name": user["name"]}
+
+    def _render_message(self, message: dict, author: dict) -> dict:
+        return {
+            "author": author,
+            "text": truncate(message.get("text", "")),
+            "ts": message["ts"],
+            "thread_reply_count": message.get("reply_count", 0),
+        }
+
+    async def read_channel(
+        self,
+        channel_id: str,
+        since: str | None,
+        until: str | None,
+        limit: int = 50,
+        include_bots: bool = False,
+    ) -> list[dict]:
+        params = {"channel": channel_id, "limit": limit}
+        if since:
+            params["oldest"] = since
+        if until:
+            params["latest"] = until
+        body = await self._call("conversations.history", params)
+
+        results = []
+        for message in body.get("messages", []):
+            if not include_bots and self.is_bot_message(message, channel_id):
+                continue
+            author = await self._describe_author(message)
+            results.append(self._render_message(message, author))
+        return results
+
+    async def read_thread(self, channel_id: str, thread_ts: str) -> dict:
+        body = await self._call("conversations.replies", {"channel": channel_id, "ts": thread_ts})
+        messages = body.get("messages", [])
+        if not messages:
+            raise ToolError(not_found_error(f"thread {thread_ts}", self.label))
+
+        rendered = []
+        for message in messages:
+            author = await self._describe_author(message)
+            rendered.append(self._render_message(message, author))
+        return {"parent": rendered[0], "replies": rendered[1:]}
+
+    async def search(self, query: str, after: str | None, before: str | None, limit: int = 20) -> list[dict]:
+        full_query = query
+        if after:
+            full_query += f" after:{after}"
+        if before:
+            full_query += f" before:{before}"
+        body = await self._call("search.messages", {"query": full_query, "count": limit})
+
+        results = []
+        for match in body.get("messages", {}).get("matches", []):
+            results.append(
+                {
+                    "channel": match.get("channel", {}).get("name", match.get("channel", {}).get("id", "")),
+                    "author": match.get("username") or match.get("user", ""),
+                    "ts": match["ts"],
+                    "text": truncate(match.get("text", "")),
+                    "permalink": match.get("permalink", ""),
+                }
+            )
+        return results

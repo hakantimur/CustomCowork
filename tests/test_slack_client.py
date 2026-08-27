@@ -167,3 +167,104 @@ def test_is_bot_message_by_subtype():
 def test_is_bot_message_human():
     client = make_client(lambda r: httpx.Response(200, json={}))
     assert client.is_bot_message({"user": "U1", "text": "hi"}, "C1") is False
+
+
+@pytest.mark.asyncio
+async def test_read_channel_filters_bots_and_truncates():
+    def handler(request):
+        if request.url.path.endswith("conversations.history"):
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "messages": [
+                        {"user": "U1", "text": "x" * 2000, "ts": "1719480000.000100", "reply_count": 2},
+                        {"bot_id": "B1", "text": "deployed", "ts": "1719480010.000100"},
+                    ],
+                },
+            )
+        if request.url.path.endswith("users.info"):
+            return httpx.Response(200, json={"ok": True, "user": {"id": "U1", "name": "hakan", "profile": {"email": "h@executionai.net"}}})
+        raise AssertionError(f"unexpected call: {request.url.path}")
+
+    client = make_client(handler)
+    messages = await client.read_channel("C1", since=None, until=None, limit=50, include_bots=False)
+
+    assert len(messages) == 1
+    assert messages[0]["author"]["name"] == "hakan"
+    assert messages[0]["thread_reply_count"] == 2
+    assert messages[0]["text"].endswith("…[truncated, 2000 chars total]")
+
+
+@pytest.mark.asyncio
+async def test_read_channel_includes_bots_when_requested():
+    def handler(request):
+        if request.url.path.endswith("conversations.history"):
+            return httpx.Response(
+                200,
+                json={"ok": True, "messages": [{"bot_id": "B1", "text": "deployed", "ts": "1719480010.000100"}]},
+            )
+        return httpx.Response(200, json={"ok": True})
+
+    client = make_client(handler)
+    messages = await client.read_channel("C1", since=None, until=None, limit=50, include_bots=True)
+
+    assert len(messages) == 1
+    assert messages[0]["author"]["name"] == "bot"
+
+
+@pytest.mark.asyncio
+async def test_read_thread_returns_parent_and_replies():
+    def handler(request):
+        if request.url.path.endswith("conversations.replies"):
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "messages": [
+                        {"user": "U1", "text": "root question?", "ts": "1719480000.000100"},
+                        {"user": "U2", "text": "an answer", "ts": "1719480100.000100"},
+                    ],
+                },
+            )
+        return httpx.Response(200, json={"ok": True, "user": {"id": request.url.params.get("user", "U1"), "name": "person", "profile": {}}})
+
+    client = make_client(handler)
+    thread = await client.read_thread("C1", "1719480000.000100")
+
+    assert thread["parent"]["text"] == "root question?"
+    assert len(thread["replies"]) == 1
+    assert thread["replies"][0]["text"] == "an answer"
+
+
+@pytest.mark.asyncio
+async def test_search_builds_query_qualifiers():
+    seen = {}
+
+    def handler(request):
+        seen["query"] = httpx.QueryParams(request.content.decode()).get("query")
+        return httpx.Response(
+            200,
+            json={
+                "ok": True,
+                "messages": {
+                    "matches": [
+                        {
+                            "channel": {"id": "C1", "name": "dev-team"},
+                            "user": "U1",
+                            "ts": "1719480000.000100",
+                            "text": "found me",
+                            "permalink": "https://x.slack.com/archives/C1/p1",
+                        }
+                    ]
+                },
+            },
+        )
+
+    client = make_client(handler)
+    results = await client.search("deploy", after="2026-08-01", before="2026-08-27", limit=20)
+
+    assert "after:2026-08-01" in seen["query"]
+    assert "before:2026-08-27" in seen["query"]
+    assert results[0]["channel"] == "dev-team"
+    assert results[0]["permalink"].endswith("/p1")
