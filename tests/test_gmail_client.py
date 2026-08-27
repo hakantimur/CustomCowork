@@ -238,6 +238,40 @@ def test_extract_text_prefers_plain_over_html():
     assert extract_text(payload) == "hi"
 
 
+def test_extract_text_prefers_plain_even_when_content_differs():
+    """The old single-pass recursion returned whichever branch came first.
+    With genuinely different text in each part, only a real plain-first
+    search can pass — the html branch here is not a coincidental match."""
+    from execution_hub.clients.gmail import extract_text
+
+    payload = {
+        "mimeType": "multipart/alternative",
+        "parts": [
+            {"mimeType": "text/html", "body": {"data": _b64("<div class=x><p>HTML VERSION with debris</p></div>")}},
+            {"mimeType": "text/plain", "body": {"data": _b64("PLAIN VERSION")}},
+        ],
+    }
+    assert extract_text(payload) == "PLAIN VERSION"
+    assert "HTML VERSION" not in extract_text(payload)
+
+
+def test_extract_text_finds_plain_nested_deeper_than_html():
+    """text/plain wins even when it sits one level further down the tree."""
+    from execution_hub.clients.gmail import extract_text
+
+    payload = {
+        "mimeType": "multipart/mixed",
+        "parts": [
+            {"mimeType": "text/html", "body": {"data": _b64("<p>HTML VERSION</p>")}},
+            {
+                "mimeType": "multipart/alternative",
+                "parts": [{"mimeType": "text/plain", "body": {"data": _b64("PLAIN VERSION")}}],
+            },
+        ],
+    }
+    assert extract_text(payload) == "PLAIN VERSION"
+
+
 def test_extract_text_falls_back_to_html_stripped():
     from execution_hub.clients.gmail import extract_text
 

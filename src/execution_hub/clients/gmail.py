@@ -35,17 +35,27 @@ def _decode_body(data: str) -> str:
     return base64.urlsafe_b64decode(padded).decode("utf-8", errors="replace")
 
 
-def extract_text(payload: dict) -> str:
-    mime = payload.get("mimeType", "")
-    body = payload.get("body", {})
-    if mime == "text/plain" and body.get("data"):
-        return _decode_body(body["data"])
-    if mime == "text/html" and body.get("data"):
-        return _TAG_RE.sub("", _decode_body(body["data"]))
+def _find_mime_text(payload: dict, mime_type: str) -> str:
+    if payload.get("mimeType") == mime_type and payload.get("body", {}).get("data"):
+        return _decode_body(payload["body"]["data"])
     for part in payload.get("parts", []):
-        text = extract_text(part)
-        if text:
-            return text
+        found = _find_mime_text(part, mime_type)
+        if found:
+            return found
+    return ""
+
+
+def extract_text(payload: dict) -> str:
+    """Prefer a text/plain leaf anywhere in the part tree; only fall back to
+    text/html if no plain part exists. Gmail's multipart/alternative ordering
+    is not guaranteed, so a single-pass recursion can otherwise return the
+    html branch even when a cleaner plain one is present."""
+    plain = _find_mime_text(payload, "text/plain")
+    if plain:
+        return plain
+    html = _find_mime_text(payload, "text/html")
+    if html:
+        return _TAG_RE.sub("", html)
     return ""
 
 
