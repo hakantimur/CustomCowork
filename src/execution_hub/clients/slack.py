@@ -147,15 +147,16 @@ class SlackClient:
         user = await self.get_user(user_id)
         return {"id": user["id"], "name": user["name"]}
 
-    def _to_slack_ts(self, value: str | None) -> str | None:
-        if value is None:
-            return None
+    def _parse_duration_or_iso(self, value: str) -> datetime:
+        """Parse a relative duration ('7d', '24h') or an ISO date/datetime into
+        an aware UTC datetime. Naive input is read as UTC; aware input is
+        converted to UTC."""
         match = _RELATIVE_DURATION_RE.match(value)
         if match:
             amount = int(match.group(1))
             unit = match.group(2)
             delta = timedelta(days=amount) if unit == "d" else timedelta(hours=amount)
-            return str((datetime.now(timezone.utc) - delta).timestamp())
+            return datetime.now(timezone.utc) - delta
         try:
             dt = datetime.fromisoformat(value)
         except ValueError as exc:
@@ -164,8 +165,18 @@ class SlackClient:
                 "(e.g. '2026-08-01') or a relative duration (e.g. '7d', '24h')."
             ) from exc
         if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return str(dt.timestamp())
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
+    def _to_slack_ts(self, value: str | None) -> str | None:
+        """Unix-epoch string, the format conversations.history oldest/latest wants."""
+        if value is None:
+            return None
+        return str(self._parse_duration_or_iso(value).timestamp())
+
+    def _to_slack_date(self, value: str) -> str:
+        """YYYY-MM-DD, the format search.messages' after:/before: modifiers want."""
+        return self._parse_duration_or_iso(value).strftime("%Y-%m-%d")
 
     def _render_message(self, message: dict, author: dict) -> dict:
         return {
@@ -213,9 +224,9 @@ class SlackClient:
     async def search(self, query: str, after: str | None, before: str | None, limit: int = 20) -> list[dict]:
         full_query = query
         if after:
-            full_query += f" after:{after}"
+            full_query += f" after:{self._to_slack_date(after)}"
         if before:
-            full_query += f" before:{before}"
+            full_query += f" before:{self._to_slack_date(before)}"
         body = await self._call("search.messages", {"query": full_query, "count": limit})
 
         results = []

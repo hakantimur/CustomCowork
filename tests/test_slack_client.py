@@ -1,4 +1,5 @@
 import time
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -317,3 +318,36 @@ async def test_search_builds_query_qualifiers():
     assert results[0]["channel"] == "dev-team"
     assert results[0]["channel_id"] == "C1"
     assert results[0]["permalink"].endswith("/p1")
+
+
+@pytest.mark.asyncio
+async def test_search_converts_relative_duration_to_slack_date():
+    """Slack's after:/before: search modifiers only understand YYYY-MM-DD —
+    a raw '14d' is silently not a date and breaks the search."""
+    seen = {}
+
+    def handler(request):
+        seen["query"] = httpx.QueryParams(request.content.decode()).get("query")
+        return httpx.Response(200, json={"ok": True, "messages": {"matches": []}})
+
+    client = make_client(handler)
+    await client.search("<@U1>", after="14d", before=None, limit=50)
+
+    assert "after:14d" not in seen["query"]
+    expected = (datetime.now(timezone.utc) - timedelta(days=14)).strftime("%Y-%m-%d")
+    assert f"after:{expected}" in seen["query"]
+    # and it really is a parseable calendar date, not just a lookalike string
+    sent = seen["query"].split("after:")[1].split()[0]
+    assert datetime.strptime(sent, "%Y-%m-%d")
+
+
+def test_to_slack_date_passes_through_iso_date_unchanged():
+    client = make_client(lambda r: httpx.Response(200, json={}))
+    assert client._to_slack_date("2026-08-01") == "2026-08-01"
+
+
+def test_to_slack_date_invalid_string_raises_tool_error():
+    client = make_client(lambda r: httpx.Response(200, json={}))
+
+    with pytest.raises(ToolError, match="invalid date/duration"):
+        client._to_slack_date("not-a-date")
