@@ -1,4 +1,5 @@
 import os
+import time
 from typing import Literal
 
 import httpx
@@ -6,7 +7,7 @@ from mcp.server.fastmcp import Context, FastMCP
 
 from execution_hub.clients.slack import SlackClient
 from execution_hub.config import AppConfig, resolve_default
-from execution_hub.errors import ToolError, not_found_error
+from execution_hub.errors import ToolError, config_missing_error, not_found_error
 from execution_hub.fanout import fan_out
 from execution_hub.formatting import render
 
@@ -36,7 +37,12 @@ def _get_client(ctx, workspace_id: str) -> SlackClient:
 
 
 def _resolve_workspace(ctx, workspace: str | None) -> str:
-    if workspace and workspace != "all":
+    if workspace == "all":
+        raise ToolError(
+            "Error: workspace 'all' is not supported for this tool — a channel/thread is "
+            "workspace-scoped; pass a single workspace id."
+        )
+    if workspace:
         return workspace
     default = resolve_default(ctx.config.slack.workspaces)
     return default.id
@@ -148,12 +154,14 @@ async def slack_search_impl(
         return f"Error: unexpected failure searching Slack — {exc}"
 
 
-def find_unanswered(mentions: list[dict], user_id: str, now_ts: float) -> list[dict]:
+def find_unanswered(mentions: list[dict], user_ids: set[str], now_ts: float) -> list[dict]:
+    """A mention counts as answered if ANY of the identity's user ids replied
+    in-thread after it — one person can hold several ids across a workspace."""
     unanswered = []
     for mention in mentions:
         mention_ts = float(mention["ts"])
         replied = any(
-            reply["author"].get("id") == user_id and float(reply["ts"]) > mention_ts
+            reply["author"].get("id") in user_ids and float(reply["ts"]) > mention_ts
             for reply in mention.get("thread_replies", [])
         )
         if not replied:
@@ -164,19 +172,30 @@ def find_unanswered(mentions: list[dict], user_id: str, now_ts: float) -> list[d
 async def slack_unanswered_mentions_impl(
     ctx, workspace: str | None, since: str | None, user: str | None, response_format: ResponseFormat = "markdown"
 ) -> str:
-    import time
-
     async def call(client: SlackClient):
-        target_user = user or (ctx.config.identity.slack_user_ids.get(client.workspace_id) or [None])[0]
-        if not target_user:
-            return []
-        matches = await client.search(f"<@{target_user}>", after=since, before=None, limit=50)
+        if user:
+            target_ids = [user]
+        else:
+            target_ids = list(ctx.config.identity.slack_user_ids.get(client.workspace_id, []))
+            if not target_ids:
+                raise ToolError(
+                    config_missing_error(
+                        f"no identity.slack_user_ids configured for workspace '{client.workspace_id}'"
+                    )
+                )
+        query = " OR ".join(f"<@{uid}>" for uid in target_ids)
+        matches = await client.search(query, after=since, before=None, limit=50)
         enriched = []
         for match in matches:
             thread_ts = match.get("thread_ts", match["ts"])
-            thread = await client.read_thread(match.get("channel_id", ""), thread_ts)
+            try:
+                thread = await client.read_thread(match.get("channel_id", ""), thread_ts)
+            except ToolError:
+                # One unreadable thread (deleted message, DM the token can't see)
+                # must not sink the other matches — skip just this one.
+                continue
             enriched.append({**match, "thread_replies": thread["replies"]})
-        return find_unanswered(enriched, target_user, now_ts=time.time())
+        return find_unanswered(enriched, set(target_ids), now_ts=time.time())
 
     try:
         data = await _run_single_or_all(ctx, workspace, call)

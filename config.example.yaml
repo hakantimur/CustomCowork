@@ -60,6 +60,9 @@ identity:
   # Used by the "is this aimed at me / did I reply" workflow tools.
   slack_user_ids:
     execution_ai: [U0AJYURA3B5, U0AK8URQV5J]
+    vivibook: [TODO_HAKAN_VIVIBOOK_USER_ID]   # Hakan to fill in — slack_unanswered_mentions
+                                              # errors out in this workspace until it is set
+    # svolgo / dreemli: add the same way once the ids are known.
   email_addresses:
     - h.timur@executionai.net
     - h.timur@trustmeup.com
