@@ -1,1 +1,13 @@
-.worktrees/
+.env
+*.pem
+tokens/
+.cache/
+config.yaml
+
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
+build/
+dist/
