@@ -1,5 +1,8 @@
 import json
 import os
+import re
+import time
+from email.utils import parsedate_to_datetime
 from typing import Literal
 
 import httpx
@@ -12,6 +15,8 @@ from execution_hub.fanout import fan_out
 from execution_hub.formatting import render
 
 ResponseFormat = Literal["markdown", "json"]
+
+_EMAIL_RE = re.compile(r"<([^>]+)>")
 
 
 def build_gmail_clients(config: AppConfig, http: httpx.AsyncClient) -> dict[str, GmailClient]:
@@ -102,6 +107,66 @@ async def mail_get_thread_impl(
         return f"Error: unexpected failure reading thread — {exc}"
 
 
+def extract_email(header_value: str) -> str:
+    match = _EMAIL_RE.search(header_value)
+    email = match.group(1) if match else header_value
+    return email.strip().lower()
+
+
+def parse_date_ts(date_header: str) -> float | None:
+    try:
+        return parsedate_to_datetime(date_header).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def find_unanswered_threads(threads: list[dict], own_addresses: set[str], now_ts: float) -> list[dict]:
+    own = {a.lower() for a in own_addresses}
+    unanswered = []
+    for thread in threads:
+        last = thread["last_message"]
+        if extract_email(last["from"]) in own:
+            continue
+        age_seconds = now_ts - last["date_ts"]
+        if age_seconds < 86400:
+            continue
+        unanswered.append({**thread, "waiting_days": age_seconds / 86400})
+    return unanswered
+
+
+async def mail_unanswered_impl(
+    ctx, account: str | None, since: str | None, limit: int = 20, response_format: ResponseFormat = "markdown"
+) -> str:
+    async def call(client: GmailClient):
+        query = f"in:inbox newer_than:{since or '7d'}"
+        matches = await client.search(query, after=None, before=None, limit=limit)
+        threads = []
+        for match in matches:
+            thread = await client.get_thread(match["thread_id"], include_bodies=False)
+            if not thread["messages"]:
+                continue
+            last = thread["messages"][-1]
+            date_ts = parse_date_ts(last["date"])
+            if date_ts is None:
+                continue
+            threads.append(
+                {
+                    "thread_id": thread["thread_id"],
+                    "subject": last["subject"],
+                    "last_message": {"from": last["from"], "date_ts": date_ts},
+                }
+            )
+        return find_unanswered_threads(threads, set(ctx.config.identity.email_addresses), now_ts=time.time())
+
+    try:
+        data = await _run_single_or_all(ctx, account, call)
+        return render(data, response_format)
+    except ToolError as exc:
+        return exc.message
+    except Exception as exc:  # noqa: BLE001
+        return f"Error: unexpected failure finding unanswered mail — {exc}"
+
+
 def register_mail_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     async def mail_list_accounts(ctx: Context, response_format: ResponseFormat = "markdown") -> str:
@@ -128,3 +193,11 @@ def register_mail_tools(mcp: FastMCP) -> None:
     ) -> str:
         """Full thread, bodies as plain text with quoted-reply chains stripped."""
         return await mail_get_thread_impl(ctx.request_context.lifespan_context, account, thread_id, include_bodies, response_format)
+
+    @mcp.tool()
+    async def mail_unanswered(
+        ctx: Context, account: str | None = None, since: str | None = None, limit: int = 20, response_format: ResponseFormat = "markdown"
+    ) -> str:
+        """Threads whose newest message is inbound (not from identity.email_addresses)
+        and older than 24h. One account or 'all'. Includes waiting-time in days."""
+        return await mail_unanswered_impl(ctx.request_context.lifespan_context, account, since, limit, response_format)

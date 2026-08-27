@@ -100,3 +100,65 @@ async def test_mail_get_thread_unknown_account_is_actionable():
 
     assert result.startswith("Error:")
     assert "ghost" in result
+
+
+from execution_hub.tools.mail_tools import extract_email, find_unanswered_threads, parse_date_ts
+
+
+def test_extract_email_from_display_name():
+    assert extract_email("Giacomo Bruno <giacomo@vivibook.com>") == "giacomo@vivibook.com"
+
+
+def test_extract_email_bare_address():
+    assert extract_email("giacomo@vivibook.com") == "giacomo@vivibook.com"
+
+
+def test_parse_date_ts_valid():
+    ts = parse_date_ts("Thu, 27 Aug 2026 10:00:00 +0000")
+    assert ts is not None and ts > 0
+
+
+def test_parse_date_ts_invalid_returns_none():
+    assert parse_date_ts("not a date") is None
+
+
+def test_find_unanswered_threads_excludes_own_sender():
+    threads = [{"thread_id": "t1", "subject": "s", "last_message": {"from": "h.timur@executionai.net", "date_ts": 0.0}}]
+    result = find_unanswered_threads(threads, own_addresses={"h.timur@executionai.net"}, now_ts=100000.0)
+    assert result == []
+
+
+def test_find_unanswered_threads_excludes_recent():
+    threads = [{"thread_id": "t1", "subject": "s", "last_message": {"from": "a@x.com", "date_ts": 100000.0}}]
+    result = find_unanswered_threads(threads, own_addresses=set(), now_ts=100000.0 + 3600)  # only 1h old
+    assert result == []
+
+
+def test_find_unanswered_threads_includes_old_inbound():
+    threads = [{"thread_id": "t1", "subject": "s", "last_message": {"from": "a@x.com", "date_ts": 100000.0}}]
+    now = 100000.0 + 2 * 86400
+    result = find_unanswered_threads(threads, own_addresses=set(), now_ts=now)
+    assert len(result) == 1
+    assert result[0]["waiting_days"] == pytest.approx(2.0, rel=1e-3)
+
+
+@pytest.mark.asyncio
+async def test_mail_unanswered_impl_end_to_end():
+    from execution_hub.tools.mail_tools import mail_unanswered_impl
+
+    class FakeUnansweredClient(FakeGmailClient):
+        async def search(self, query, after, before, limit):
+            assert "newer_than:7d" in query
+            return [{"thread_id": "t1"}]
+
+        async def get_thread(self, thread_id, include_bodies=True):
+            assert include_bodies is False
+            return {"thread_id": "t1", "messages": [{"from": "giacomo@vivibook.com", "date": "Thu, 13 Aug 2026 10:00:00 +0000", "subject": "question"}]}
+
+    ctx = make_ctx({"tmu": FakeUnansweredClient("tmu", "h.timur@trustmeup.com")})
+    ctx.config.identity.email_addresses = ["h.timur@trustmeup.com"]
+
+    result = await mail_unanswered_impl(ctx, account="tmu", since="7d", limit=20, response_format="json")
+
+    assert "giacomo@vivibook.com" in result
+    assert "waiting_days" in result
