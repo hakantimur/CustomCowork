@@ -2,11 +2,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
+import httpx
 from mcp.server.fastmcp import FastMCP
 
 from execution_hub.cache import TTLCache
 from execution_hub.config import AppConfig, load_config
 from execution_hub.tools.hub_tools import register_hub_tools
+from execution_hub.tools.slack_tools import build_slack_clients, register_slack_tools
 
 CONFIG: AppConfig = load_config()
 
@@ -23,17 +25,20 @@ class AppContext:
 @asynccontextmanager
 async def app_lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
     cache = TTLCache(directory=CONFIG.cache.directory, ttl_seconds=CONFIG.cache.ttl_seconds)
+    http = httpx.AsyncClient(timeout=30.0)
     ctx = AppContext(config=CONFIG, cache=cache)
-    # Later plans (Slack/Gmail/GitHub) each add one line here, e.g.:
-    #   ctx.slack_clients = build_slack_clients(CONFIG, cache)
+    ctx.slack_clients = build_slack_clients(CONFIG, http)
+    # Later plans (Gmail/GitHub) each add one line here reusing the same `http`, e.g.:
+    #   ctx.gmail_clients = build_gmail_clients(CONFIG, http)
     try:
         yield ctx
     finally:
-        pass
+        await http.aclose()
 
 
 mcp = FastMCP("execution-hub", lifespan=app_lifespan)
 register_hub_tools(mcp)
+register_slack_tools(mcp)
 
 
 def main() -> None:
