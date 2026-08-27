@@ -1,0 +1,47 @@
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator
+
+from mcp.server.fastmcp import FastMCP
+
+from execution_hub.cache import TTLCache
+from execution_hub.config import AppConfig, load_config
+from execution_hub.tools.hub_tools import register_hub_tools
+
+CONFIG: AppConfig = load_config()
+
+
+@dataclass
+class AppContext:
+    config: AppConfig
+    cache: TTLCache
+    slack_clients: dict[str, Any] = field(default_factory=dict)
+    gmail_clients: dict[str, Any] = field(default_factory=dict)
+    github_clients: dict[str, Any] = field(default_factory=dict)
+
+
+@asynccontextmanager
+async def app_lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
+    cache = TTLCache(directory=CONFIG.cache.directory, ttl_seconds=CONFIG.cache.ttl_seconds)
+    ctx = AppContext(config=CONFIG, cache=cache)
+    # Later plans (Slack/Gmail/GitHub) each add one line here, e.g.:
+    #   ctx.slack_clients = build_slack_clients(CONFIG, cache)
+    try:
+        yield ctx
+    finally:
+        pass
+
+
+mcp = FastMCP("execution-hub", lifespan=app_lifespan)
+register_hub_tools(mcp)
+
+
+def main() -> None:
+    if CONFIG.server.transport == "stdio":
+        mcp.run(transport="stdio")
+    else:
+        mcp.run(transport="streamable-http", host=CONFIG.server.host, port=CONFIG.server.port)
+
+
+if __name__ == "__main__":
+    main()
