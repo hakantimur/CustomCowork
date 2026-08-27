@@ -143,7 +143,7 @@ def _is_valid_gmail_blob(value: str) -> bool:
     return isinstance(blob, dict) and {"client_id", "client_secret", "refresh_token"} <= blob.keys()
 
 
-def resolve_default(items, id_field: str = "id"):
+def resolve_default(items: list, id_field: str = "id") -> object:
     for item in items:
         if getattr(item, "default", False):
             return item
