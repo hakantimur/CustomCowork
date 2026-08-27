@@ -155,12 +155,25 @@ def test_find_unanswered_ignores_reply_before_the_mention():
 async def test_slack_unanswered_mentions_impl_end_to_end():
     from execution_hub.tools.slack_tools import slack_unanswered_mentions_impl
 
+    read_thread_calls = []
+
     class FakeSearchClient(FakeSlackClient):
         async def search(self, query, after, before, limit):
             assert "<@U1>" in query
-            return [{"channel": "dev-team", "author": "giacomo", "ts": "1000.0", "text": "question <@U1>?", "permalink": "https://x/p1", "thread_ts": "1000.0"}]
+            return [
+                {
+                    "channel": "dev-team",
+                    "channel_id": "C1",
+                    "author": "giacomo",
+                    "ts": "1000.0",
+                    "text": "question <@U1>?",
+                    "permalink": "https://x/p1",
+                    "thread_ts": "1000.0",
+                }
+            ]
 
         async def read_thread(self, channel_id, thread_ts):
+            read_thread_calls.append(channel_id)
             return {"parent": {"ts": thread_ts, "author": {"id": "giacomo"}}, "replies": []}
 
     ctx = make_ctx({"vivibook": FakeSearchClient("vivibook")})
@@ -170,3 +183,4 @@ async def test_slack_unanswered_mentions_impl_end_to_end():
 
     assert "giacomo" in result
     assert "waiting_days" in result
+    assert read_thread_calls == ["C1"]

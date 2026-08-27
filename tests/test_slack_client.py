@@ -285,4 +285,5 @@ async def test_search_builds_query_qualifiers():
     assert "after:2026-08-01" in seen["query"]
     assert "before:2026-08-27" in seen["query"]
     assert results[0]["channel"] == "dev-team"
+    assert results[0]["channel_id"] == "C1"
     assert results[0]["permalink"].endswith("/p1")

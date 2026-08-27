@@ -208,6 +208,7 @@ class SlackClient:
             results.append(
                 {
                     "channel": match.get("channel", {}).get("name", match.get("channel", {}).get("id", "")),
+                    "channel_id": match.get("channel", {}).get("id", ""),
                     "author": match.get("username") or match.get("user", ""),
                     "ts": match["ts"],
                     "text": truncate(match.get("text", "")),
