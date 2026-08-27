@@ -11,8 +11,8 @@ instead of just one each.
 
 ## Transport switch
 
-No code change needed — `server.py`'s `main()` already branches on
-`config.yaml`'s `server.transport`:
+`server.py`'s `main()` branches on `config.yaml`'s `server.transport`, so the
+switch itself is config-only:
 
 ```yaml
 server:
@@ -21,7 +21,25 @@ server:
   port: 8931
 ```
 
-`FastMCP` then serves via `mcp.run(transport="streamable-http", host=..., port=...)`.
+Note the bind address and port are wired at **construction** time, not at
+`run()` time — `FastMCP.run(self, transport, mount_path=None)` accepts no
+`host`/`port` kwargs, so passing them there raises `TypeError` the moment the
+HTTP branch is taken. `server.py` therefore reads:
+
+```python
+mcp = FastMCP(
+    "execution-hub",
+    lifespan=app_lifespan,
+    host=CONFIG.server.host,
+    port=CONFIG.server.port,
+)
+...
+mcp.run(transport="streamable-http")
+```
+
+(An earlier draft of this doc claimed no code change was needed and showed
+`mcp.run(transport="streamable-http", host=..., port=...)`. That form crashes
+on startup; the code and this snippet were corrected together.)
 
 ## TLS + reverse proxy
 

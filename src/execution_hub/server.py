@@ -38,7 +38,12 @@ async def app_lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
         await http.aclose()
 
 
-mcp = FastMCP("execution-hub", lifespan=app_lifespan)
+mcp = FastMCP(
+    "execution-hub",
+    lifespan=app_lifespan,
+    host=CONFIG.server.host,
+    port=CONFIG.server.port,
+)
 register_hub_tools(mcp)
 register_slack_tools(mcp)
 register_mail_tools(mcp)
@@ -49,7 +54,7 @@ def main() -> None:
     if CONFIG.server.transport == "stdio":
         mcp.run(transport="stdio")
     else:
-        mcp.run(transport="streamable-http", host=CONFIG.server.host, port=CONFIG.server.port)
+        mcp.run(transport="streamable-http")
 
 
 if __name__ == "__main__":
