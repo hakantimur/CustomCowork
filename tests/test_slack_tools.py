@@ -184,3 +184,55 @@ async def test_slack_unanswered_mentions_impl_end_to_end():
     assert "giacomo" in result
     assert "waiting_days" in result
     assert read_thread_calls == ["C1"]
+
+
+from execution_hub.tools.slack_tools import summarize_channel_activity
+
+
+def test_summarize_channel_activity_active():
+    channel = {"id": "C1", "name": "dev-team"}
+    messages = [
+        {"author": {"id": "U1", "name": "hakan"}, "ts": "100.0"},
+        {"author": {"id": "U2", "name": "giacomo"}, "ts": "200.0"},
+        {"author": {"id": "B1", "name": "bot"}, "ts": "150.0"},
+    ]
+    result = summarize_channel_activity(channel, messages)
+
+    assert result["human_count"] == 2
+    assert result["bot_count"] == 1
+    assert result["participants"] == 2
+    assert result["last_human_ts"] == "200.0"
+    assert result["status"] == "active"
+
+
+def test_summarize_channel_activity_bot_only():
+    channel = {"id": "C2", "name": "deploy-notifications"}
+    messages = [{"author": {"id": "B1", "name": "bot"}, "ts": "100.0"}]
+    result = summarize_channel_activity(channel, messages)
+
+    assert result["status"] == "bot_only"
+    assert result["human_count"] == 0
+
+
+def test_summarize_channel_activity_quiet():
+    result = summarize_channel_activity({"id": "C3", "name": "empty"}, [])
+    assert result["status"] == "quiet"
+    assert result["last_human_ts"] is None
+
+
+@pytest.mark.asyncio
+async def test_slack_activity_digest_impl():
+    from execution_hub.tools.slack_tools import slack_activity_digest_impl
+
+    class FakeDigestClient(FakeSlackClient):
+        async def list_channels(self, only_member=True, include_archived=False):
+            return [{"id": "C1", "name": "dev-team", "purpose": "", "num_members": 2, "is_archived": False, "is_bot_channel": False}]
+
+        async def read_channel(self, channel_id, since, until, limit, include_bots):
+            return [{"author": {"id": "U1", "name": "hakan"}, "text": "hi", "ts": "100.0", "thread_reply_count": 0}]
+
+    ctx = make_ctx({"execution_ai": FakeDigestClient("execution_ai")})
+    result = await slack_activity_digest_impl(ctx, workspace="execution_ai", since="7d", response_format="json")
+
+    assert "dev-team" in result
+    assert "active" in result

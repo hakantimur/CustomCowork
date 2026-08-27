@@ -187,6 +187,51 @@ async def slack_unanswered_mentions_impl(
         return f"Error: unexpected failure finding unanswered mentions — {exc}"
 
 
+def summarize_channel_activity(channel: dict, messages: list[dict]) -> dict:
+    humans = [m for m in messages if m["author"]["name"] != "bot"]
+    bots = [m for m in messages if m["author"]["name"] == "bot"]
+    participants = {m["author"]["id"] for m in humans}
+
+    if humans:
+        status = "active"
+        last_human_ts = max(humans, key=lambda m: float(m["ts"]))["ts"]
+    elif bots:
+        status = "bot_only"
+        last_human_ts = None
+    else:
+        status = "quiet"
+        last_human_ts = None
+
+    return {
+        "channel": channel["name"],
+        "human_count": len(humans),
+        "bot_count": len(bots),
+        "participants": len(participants),
+        "last_human_ts": last_human_ts,
+        "status": status,
+    }
+
+
+async def slack_activity_digest_impl(
+    ctx, workspace: str | None, since: str | None, response_format: ResponseFormat = "markdown"
+) -> str:
+    async def call(client: SlackClient):
+        channels = await client.list_channels(include_archived=False)
+        digest = []
+        for channel in channels:
+            messages = await client.read_channel(channel["id"], since=since, until=None, limit=200, include_bots=True)
+            digest.append(summarize_channel_activity(channel, messages))
+        return digest
+
+    try:
+        data = await _run_single_or_all(ctx, workspace, call)
+        return render(data, response_format)
+    except ToolError as exc:
+        return exc.message
+    except Exception as exc:  # noqa: BLE001
+        return f"Error: unexpected failure building activity digest — {exc}"
+
+
 def register_slack_tools(mcp: FastMCP) -> None:
     @mcp.tool()
     async def slack_list_workspaces(ctx: Context, response_format: ResponseFormat = "markdown") -> str:
@@ -254,3 +299,11 @@ def register_slack_tools(mcp: FastMCP) -> None:
         """Messages mentioning the user (or direct questions) with no reply from
         them since, across one workspace or 'all'. Includes waiting-time in days."""
         return await slack_unanswered_mentions_impl(ctx.request_context.lifespan_context, workspace, since, user, response_format)
+
+    @mcp.tool()
+    async def slack_activity_digest(
+        ctx: Context, workspace: str | None = None, since: str | None = None, response_format: ResponseFormat = "markdown"
+    ) -> str:
+        """Per channel: human/bot message counts, distinct participants, last
+        human message ts, status (active/quiet/bot_only). One workspace or 'all'."""
+        return await slack_activity_digest_impl(ctx.request_context.lifespan_context, workspace, since, response_format)
