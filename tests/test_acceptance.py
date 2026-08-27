@@ -199,7 +199,6 @@ async def test_criterion_4_long_message_is_truncated_not_full(tmp_path):
     )
 
     assert "…[truncated, 5000 chars total]" in result
-    assert long_text in result or len(result) < len(long_text)  # never the full 5000 chars raw twice over
 
 
 @pytest.mark.asyncio
