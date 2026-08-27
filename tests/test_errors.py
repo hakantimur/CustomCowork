@@ -21,6 +21,20 @@ def test_scope_error():
     assert "channels:history" in msg
 
 
+def test_scope_error_default_remediation_is_slack_text():
+    msg = scope_error("x", "y")
+    assert msg == (
+        "Error: token for x lacks scope 'y'. "
+        "Add it in api.slack.com → OAuth & Permissions and reinstall."
+    )
+
+
+def test_scope_error_custom_remediation_overrides_slack_text():
+    msg = scope_error("x", "y", "custom remediation")
+    assert "custom remediation" in msg
+    assert "api.slack.com" not in msg
+
+
 def test_rate_limited_error():
     msg = rate_limited_error("Slack")
     assert "Slack" in msg

@@ -15,11 +15,9 @@ def auth_error(target: str) -> str:
     )
 
 
-def scope_error(target: str, scope: str) -> str:
-    return (
-        f"Error: token for {target} lacks scope '{scope}'. "
-        f"Add it in api.slack.com → OAuth & Permissions and reinstall."
-    )
+def scope_error(target: str, scope: str, remediation: str | None = None) -> str:
+    remediation = remediation or "Add it in api.slack.com → OAuth & Permissions and reinstall."
+    return f"Error: token for {target} lacks scope '{scope}'. {remediation}"
 
 
 def rate_limited_error(service: str) -> str:

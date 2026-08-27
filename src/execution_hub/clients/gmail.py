@@ -88,7 +88,11 @@ class GmailClient:
                     self.health.record_error(message)
                     raise ToolError(message)
                 if response.status_code == 403:
-                    message = scope_error(self.address, "gmail.readonly")
+                    message = scope_error(
+                        self.address,
+                        "gmail.readonly",
+                        "Re-run the OAuth consent flow with that scope granted (see README §Credentials — Gmail).",
+                    )
                     self.health.record_error(message)
                     raise ToolError(message)
                 if response.status_code == 404:
